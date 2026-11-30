@@ -145,6 +145,8 @@ export default function AnalyticsSection({ db, datasetInfo }) {
   const [tablePage, setTablePage] = useState(0);
   const [pageSize, setPageSize] = useState(10);
 
+  const [rateTarget, setRateTarget] = useState("");
+
   const validDateRange =
     dateFrom &&
     dateTo &&
@@ -152,11 +154,44 @@ export default function AnalyticsSection({ db, datasetInfo }) {
 
 
   const observationRows = useMemo(() => {
-    return [...historicalData].sort((a, b) =>
+    const rows = [...historicalData];
+
+    // Default chronological order: newest date and time first.
+    const chronologicalSort = (a, b) =>
       b.date.localeCompare(a.date) ||
-      b.observationTime.localeCompare(a.observationTime)
-    );
-  }, [historicalData]);
+      b.observationTime.localeCompare(a.observationTime);
+
+    const hasTarget =
+      rateTarget.trim() !== "" &&
+      Number.isFinite(Number(rateTarget));
+
+    // No search value: return chronological order.
+    if (!hasTarget) {
+      return rows.sort(chronologicalSort);
+    }
+
+    const target = Number(rateTarget);
+
+    // Sort by absolute difference from the target rate.
+    return rows.sort((a, b) => {
+      // Records without a numeric rate go to the bottom.
+      if (a.rate === null) return b.rate === null
+        ? chronologicalSort(a, b)
+        : 1;
+
+      if (b.rate === null) return -1;
+
+      const differenceA = Math.abs(a.rate - target);
+      const differenceB = Math.abs(b.rate - target);
+
+      if (differenceA !== differenceB) {
+        return differenceA - differenceB;
+      }
+
+      // Equal distances: newest observation first.
+      return chronologicalSort(a, b);
+    });
+  }, [historicalData, rateTarget]);
 
   const pageCount = Math.max(
     1,
@@ -662,23 +697,64 @@ export default function AnalyticsSection({ db, datasetInfo }) {
     {/* Filtered Exchange-Rate Data */}
     <div className="rounded-xl border border-slate-200 bg-white p-5 shadow-sm">
 
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+      
+    <div className="mb-4 flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
 
-        <div>
-          <h3 className="text-lg font-semibold text-slate-900">
-            Filtered Exchange-Rate Data
-          </h3>
+      {/* Card title */}
+      <div>
+        <h3 className="text-lg font-semibold text-slate-900">
+          Filtered Exchange-Rate Data
+        </h3>
 
-          <p className="mt-1 text-sm text-slate-500">
-            {currency} · {rateType} rate · Matching observation times
-          </p>
+        <p className="mt-1 text-sm text-slate-500">
+          {currency} · {rateType} rate · Matching observation times
+        </p>
+      </div>
+
+      {/* Search and record count */}
+      <div className="flex flex-wrap items-end gap-3">
+
+        <div className="space-y-1">
+          <label className="block text-xs font-medium text-slate-500">
+            Find Closest Rate
+          </label>
+
+          <div className="flex items-center gap-2">
+            <input
+              type="number"
+              step="any"
+              inputMode="decimal"
+              placeholder="e.g. 4.030001"
+              value={rateTarget}
+              onChange={(event) => {
+                setRateTarget(event.target.value);
+                setTablePage(0);
+              }}
+              className="w-36 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm tabular-nums outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+            />
+
+            {rateTarget !== "" && (
+              <button
+                onClick={() => {
+                  setRateTarget("");
+                  setTablePage(0);
+                }}
+                className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-medium text-slate-600 hover:bg-slate-50"
+              >
+                Clear
+              </button>
+            )}
+          </div>
         </div>
 
-        <span className="rounded-full bg-blue-50 px-3 py-1 text-xs font-medium text-blue-700">
+        <span className="rounded-full bg-blue-50 px-3 py-2 text-xs font-medium text-blue-700">
           {observationRows.length.toLocaleString()} records
         </span>
 
       </div>
+
+    </div>
+
 
       {loading ? (
         <LoadingMessage />
