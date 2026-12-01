@@ -63,25 +63,51 @@ function csvCell(value) {
   return `"${text.replaceAll('"', '""')}"`;
 }
 
+
 function downloadObservationCsv(rows, {
   currency,
   rateType,
   dateFrom,
   dateTo,
+  myrAmount,
+  includeConversion,
 }) {
-  const sortedRows = [...rows].sort((a, b) =>
-    b.date.localeCompare(a.date) ||
-    b.observationTime.localeCompare(a.observationTime)
-  );
+  const headers = [
+    "Date",
+    "Observation Time",
+  ];
+
+  if (includeConversion) {
+    headers.push(
+      "MYR Amount (MYR)",
+      `Converted Amount (${currency})`
+    );
+  }
+
+  headers.push("Rate");
 
   const csvRows = [
-    ["Date", "Observation Time", "Rate"],
+    headers,
 
-    ...sortedRows.map((row) => [
-      row.date,
-      formatObservationTime(row.observationTime),
-      row.rateText ?? "",
-    ]),
+    ...rows.map((row) => {
+      const values = [
+        row.date,
+        formatObservationTime(row.observationTime),
+      ];
+
+      if (includeConversion) {
+        values.push(
+          String(myrAmount),
+          row.convertedAmount !== null
+            ? row.convertedAmount.toFixed(6)
+            : ""
+        );
+      }
+
+      values.push(row.rateText ?? "");
+
+      return values;
+    }),
   ];
 
   const csvContent =
@@ -99,8 +125,10 @@ function downloadObservationCsv(rows, {
   const link = document.createElement("a");
 
   link.href = url;
+
   link.download =
-    `bnm-${currency}-${rateType}-${dateFrom}-to-${dateTo}.csv`;
+    `bnm-${currency}-${rateType}-${dateFrom}-to-${dateTo}` +
+    `${includeConversion ? "-converted" : ""}.csv`;
 
   document.body.appendChild(link);
   link.click();
@@ -108,6 +136,7 @@ function downloadObservationCsv(rows, {
 
   window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
+
 
 export default function AnalyticsSection({ db, datasetInfo }) {
   const availableCurrencies = datasetInfo.currencies;
@@ -146,17 +175,25 @@ export default function AnalyticsSection({ db, datasetInfo }) {
   const [pageSize, setPageSize] = useState(10);
 
   const [rateTarget, setRateTarget] = useState("");
+  const [myrAmount, setMyrAmount] = useState("");
 
   const validDateRange =
     dateFrom &&
     dateTo &&
     dateFrom <= dateTo;
 
+  const myrAmountValue =
+    myrAmount.trim() === "" ? null : Number(myrAmount);
+
+  const showConvertedAmount =
+    myrAmountValue !== null &&
+    Number.isFinite(myrAmountValue) &&
+    myrAmountValue >= 0;
 
   const observationRows = useMemo(() => {
     const rows = [...historicalData];
 
-    // Default chronological order: newest date and time first.
+    // Default chronological order.
     const chronologicalSort = (a, b) =>
       b.date.localeCompare(a.date) ||
       b.observationTime.localeCompare(a.observationTime);
@@ -165,33 +202,47 @@ export default function AnalyticsSection({ db, datasetInfo }) {
       rateTarget.trim() !== "" &&
       Number.isFinite(Number(rateTarget));
 
-    // No search value: return chronological order.
-    if (!hasTarget) {
-      return rows.sort(chronologicalSort);
+    // Sort by closest exchange rate if a target is entered.
+    if (hasTarget) {
+      const target = Number(rateTarget);
+
+      rows.sort((a, b) => {
+        if (a.rate === null) {
+          return b.rate === null ? chronologicalSort(a, b) : 1;
+        }
+
+        if (b.rate === null) return -1;
+
+        const differenceA = Math.abs(a.rate - target);
+        const differenceB = Math.abs(b.rate - target);
+
+        return differenceA !== differenceB
+          ? differenceA - differenceB
+          : chronologicalSort(a, b);
+      });
+    } else {
+      rows.sort(chronologicalSort);
     }
 
-    const target = Number(rateTarget);
+    // Calculate MYR to foreign currency conversion for each row.
+    return rows.map((row) => ({
+      ...row,
 
-    // Sort by absolute difference from the target rate.
-    return rows.sort((a, b) => {
-      // Records without a numeric rate go to the bottom.
-      if (a.rate === null) return b.rate === null
-        ? chronologicalSort(a, b)
-        : 1;
+      convertedAmount:
+        showConvertedAmount &&
+        Number.isFinite(row.rate) &&
+        row.rate > 0
+          ? myrAmountValue / row.rate
+          : null,
+    }));
 
-      if (b.rate === null) return -1;
+  }, [
+    historicalData,
+    rateTarget,
+    showConvertedAmount,
+    myrAmountValue,
+  ]);
 
-      const differenceA = Math.abs(a.rate - target);
-      const differenceB = Math.abs(b.rate - target);
-
-      if (differenceA !== differenceB) {
-        return differenceA - differenceB;
-      }
-
-      // Equal distances: newest observation first.
-      return chronologicalSort(a, b);
-    });
-  }, [historicalData, rateTarget]);
 
   const pageCount = Math.max(
     1,
@@ -747,6 +798,24 @@ export default function AnalyticsSection({ db, datasetInfo }) {
           </div>
         </div>
 
+        {/* MYR Amount Conversion */}
+        <div className="space-y-1">
+          <label className="block text-xs font-medium text-slate-500">
+            MYR Amount to Convert
+          </label>
+
+          <input
+            type="number"
+            min="0"
+            step="any"
+            inputMode="decimal"
+            placeholder="e.g. 1000"
+            value={myrAmount}
+            onChange={(event) => setMyrAmount(event.target.value)}
+            className="w-36 rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm tabular-nums outline-none transition focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+          />
+        </div>
+
         <span className="rounded-full bg-blue-50 px-3 py-2 text-xs font-medium text-blue-700">
           {observationRows.length.toLocaleString()} records
         </span>
@@ -775,6 +844,12 @@ export default function AnalyticsSection({ db, datasetInfo }) {
                   Observation Time
                 </th>
 
+                {showConvertedAmount && (
+                  <th className="px-4 py-3 text-right font-semibold whitespace-nowrap">
+                    Converted ({currency})
+                  </th>
+                )}
+
                 <th className="px-4 py-3 text-right font-semibold">
                   Rate
                 </th>
@@ -796,6 +871,16 @@ export default function AnalyticsSection({ db, datasetInfo }) {
                   <td className="whitespace-nowrap px-4 py-3">
                     {formatObservationTime(row.observationTime)}
                   </td>
+
+                  {showConvertedAmount && (
+                    <td className="px-4 py-3 text-right font-medium tabular-nums whitespace-nowrap">
+                      {row.convertedAmount !== null
+                        ? new Intl.NumberFormat("en-US", {
+                            maximumFractionDigits: 6,
+                          }).format(row.convertedAmount)
+                        : "—"}
+                    </td>
+                  )}
 
                   <td className="px-4 py-3 text-right font-medium tabular-nums">
                     {row.rateText ?? "—"}
